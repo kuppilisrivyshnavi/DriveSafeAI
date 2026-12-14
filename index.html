@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0914" />
+  <meta name="description" content="DriveSafe AI road-hazard detection and route-aware warning prototype." />
+  <title>DriveSafe AI</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>
+    (function () {
+      var theme = 'midnight-violet';
+      try {
+        var saved = JSON.parse(localStorage.getItem('drivesafe-preferences-v1') || '{}');
+        if (saved.theme === 'clean-light' || saved.theme === 'midnight-violet') theme = saved.theme;
+      } catch (error) {
+        /* Use the concept-first default when storage is unavailable. */
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme === 'midnight-violet' ? 'dark' : 'light';
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>
