@@ -21,19 +21,25 @@ const DEFAULTS = {
   showBoundingBox: true,
   includeNotes: true,
   safetyReminders: true,
-  confidenceThreshold: 0.75,
+  confidenceThreshold: 0.35,
   soundAlerts: false,
   preferredCameraId: '',
 };
 
 export const CONFIDENCE_OPTIONS = [
-  { value: 0.6, label: '60% — sensitive' },
-  { value: 0.75, label: '75% — balanced' },
-  { value: 0.85, label: '85% — strict' },
-  { value: 0.9, label: '90% — very strict' },
+  { value: 0.25, label: '25% — high recall' },
+  { value: 0.35, label: '35% — sensitive' },
+  { value: 0.5, label: '50% — balanced' },
+  { value: 0.75, label: '75% — strict' },
 ];
 
-const BOOLEAN_KEYS = ['notificationBadge', 'showBoundingBox', 'includeNotes', 'safetyReminders', 'soundAlerts'];
+const BOOLEAN_KEYS = [
+  'notificationBadge',
+  'showBoundingBox',
+  'includeNotes',
+  'safetyReminders',
+  'soundAlerts',
+];
 
 const THRESHOLD_VALUES = CONFIDENCE_OPTIONS.map((option) => option.value);
 
@@ -76,9 +82,15 @@ export default function PreferencesProvider({ children }) {
   useEffect(() => {
     const theme = THEMES[preferences.theme] ? preferences.theme : DEFAULTS.theme;
     document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme === 'midnight-violet' ? 'dark' : 'light';
+    document.documentElement.style.colorScheme =
+      theme === 'midnight-violet' ? 'dark' : 'light';
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.setAttribute('content', theme === 'midnight-violet' ? '#0b0914' : '#f6f4fb');
+    if (themeColor) {
+      themeColor.setAttribute(
+        'content',
+        theme === 'midnight-violet' ? '#0b0914' : '#f6f4fb'
+      );
+    }
 
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
@@ -88,7 +100,9 @@ export default function PreferencesProvider({ children }) {
   }, [preferences]);
 
   const setPreference = useCallback((key, value) => {
-    setPreferences((current) => (current[key] === value ? current : { ...current, [key]: value }));
+    setPreferences((current) =>
+      current[key] === value ? current : { ...current, [key]: value }
+    );
   }, []);
 
   const resetPreferences = useCallback(() => {
@@ -100,5 +114,9 @@ export default function PreferencesProvider({ children }) {
     [preferences, setPreference, resetPreferences]
   );
 
-  return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
+  return (
+    <PreferencesContext.Provider value={value}>
+      {children}
+    </PreferencesContext.Provider>
+  );
 }

@@ -1,6 +1,11 @@
 import { createObservation } from './hazardService';
 import { mockHazards } from '../data/mockHazards';
 
+export const API_BASE =
+  (typeof import.meta !== 'undefined' &&
+    import.meta.env?.VITE_API_BASE_URL?.replace(/\/$/, '')) ||
+  'http://127.0.0.1:8000';
+
 export const cameraSources = [
   { value: 'webcam', label: 'Laptop Webcam', icon: 'camera' },
   { value: 'upload', label: 'Upload Video', icon: 'upload' },
@@ -14,17 +19,45 @@ export const hazardClassifications = [
   { value: 'alligator_crack', label: 'Alligator Crack', description: 'Polyline crack pattern' },
 ];
 
+export function resolveOutputUrl(pathOrUrl) {
+  if (!pathOrUrl) return '';
+  return pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`;
+}
+
+export function getDownloadUrl(videoResult) {
+  if (!videoResult) return '';
+  const chosen =
+    videoResult.mp4_url || videoResult.preview_url || videoResult.avi_url || '';
+  const filename = chosen.split('/').pop() || '';
+  return filename
+    ? `${API_BASE}/api/detect/download/${encodeURIComponent(filename)}`
+    : '';
+}
+
 class DetectionService {
   constructor() {
     this.isDetecting = false;
+    this.demoMode = false;
     this.cameraStream = null;
     this.videoElement = null;
     this.detections = [];
     this.sessionId = null;
     this.startTime = null;
+    this.demoInterval = null;
+    this.sessions = [];
+  }
+
+  async checkHealth() {
+    const res = await fetch(`${API_BASE}/health`);
+    if (!res.ok) {
+      throw new Error(`Health check failed (${res.status})`);
+    }
+    return res.json();
   }
 
   async initializeCamera(source) {
+    this.demoMode = source === 'demo';
+
     if (source === 'webcam') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: true });
@@ -35,7 +68,7 @@ class DetectionService {
       }
     }
     if (source === 'upload') {
-      return { success: true, mock: true };
+      return { success: true, upload: true };
     }
     if (source === 'demo') {
       return { success: true, demo: true };
@@ -44,7 +77,9 @@ class DetectionService {
   }
 
   async startDetection(source = 'webcam') {
+    this.stopDemoTimer();
     this.isDetecting = true;
+    this.demoMode = source === 'demo';
     this.sessionId = `sess-${Date.now()}`;
     this.startTime = Date.now();
     this.detections = [];
@@ -56,8 +91,16 @@ class DetectionService {
     return { success: true, sessionId: this.sessionId };
   }
 
+  stopDemoTimer() {
+    if (this.demoInterval) {
+      clearInterval(this.demoInterval);
+      this.demoInterval = null;
+    }
+  }
+
   async stopDetection() {
     this.isDetecting = false;
+    this.stopDemoTimer();
     if (this.cameraStream) {
       this.cameraStream.getTracks().forEach(track => track.stop());
       this.cameraStream = null;
@@ -69,9 +112,9 @@ class DetectionService {
     const demoHazards = mockHazards.slice(0, 3);
     let detectionIndex = 0;
 
-    const interval = setInterval(() => {
+    this.demoInterval = setInterval(() => {
       if (!this.isDetecting || detectionIndex >= demoHazards.length * 2) {
-        clearInterval(interval);
+        this.stopDemoTimer();
         return;
       }
 
@@ -79,7 +122,7 @@ class DetectionService {
       const detection = {
         id: `det-${Date.now()}-${Math.random()}`,
         hazard_type: hazard.hazard_type,
-        confidence: (hazard.confidence * 0.9 + Math.random() * 0.2).toFixed(2),
+        confidence: Number((hazard.confidence * 0.9 + Math.random() * 0.2).toFixed(2)),
         bounding_box: [
           100 + Math.random() * 200,
           80 + Math.random() * 150,
@@ -98,10 +141,117 @@ class DetectionService {
 
       this.detections.push(detection);
       this.onDetection?.(detection);
+      this.onDetectionsUpdate?.(this.detections);
       detectionIndex++;
     }, 3000);
 
-    return interval;
+    return this.demoInterval;
+  }
+
+  async detectImage(file, { conf = 0.22, imgsz = 640 } = {}) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('conf', String(conf));
+    formData.append('imgsz', String(imgsz));
+
+    const res = await fetch(`${API_BASE}/api/detect/image`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new Error(detail || `Image detection failed (${res.status})`);
+    }
+
+    const data = await res.json();
+    const mappedDetections = (data.detections || []).map((d, idx) => ({
+      id: `img-${Date.now()}-${idx}`,
+      hazard_type: d.hazard_type || d.label || 'pothole',
+      label: d.label || 'pothole',
+      tier: d.tier || 'ADVISORY',
+      confidence: d.confidence,
+      bounding_box: d.bbox,
+      observed_at: new Date().toISOString(),
+      sync_status: 'pending',
+      synced: false,
+    }));
+
+    this.detections = mappedDetections;
+    this.onDetectionsUpdate?.(this.detections);
+
+    return {
+      ...data,
+      imageUrl: resolveOutputUrl(data.image_url),
+      detections: mappedDetections,
+      totalFrames: 1,
+      hazardFrames: mappedDetections.length > 0 ? 1 : 0,
+      boxesDetected: data.total_detections ?? mappedDetections.length,
+    };
+  }
+
+  async uploadForStream(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const res = await fetch(`${API_BASE}/api/detect/stream/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new Error(detail || `Stream upload failed (${res.status})`);
+    }
+    return res.json(); // { stream_id, filename }
+  }
+
+  getStreamUrl(streamId, { conf = 0.22, imgsz = 640, vidStride = 2 } = {}) {
+    const params = new URLSearchParams({
+      stream_id: streamId,
+      conf: String(conf),
+      imgsz: String(imgsz),
+      vid_stride: String(vidStride),
+    });
+    return `${API_BASE}/api/detect/stream?${params.toString()}`;
+  }
+
+  async detectVideo(file, { conf = 0.22, imgsz = 640, vidStride = 2 } = {}) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('conf', String(conf));
+    formData.append('imgsz', String(imgsz));
+    formData.append('vid_stride', String(vidStride));
+
+    const res = await fetch(`${API_BASE}/api/detect/video`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new Error(detail || `Video detection failed (${res.status})`);
+    }
+
+    const data = await res.json();
+    const hazardFrames =
+      (data.alert_frames ?? 0) + (data.advisory_only_frames ?? 0);
+    const playbackUrl = resolveOutputUrl(data.mp4_url || data.preview_url);
+    const downloadUrl = getDownloadUrl(data);
+
+    const normalized = {
+      ...data,
+      fileName: file?.name || 'upload.mp4',
+      totalFrames: data.processed_frames ?? 0,
+      hazardFrames,
+      boxesDetected: data.total_detections ?? 0,
+      playbackUrl,
+      downloadUrl,
+    };
+
+    this.sessions.push({
+      id: data.run_id || `run-${Date.now()}`,
+      metrics: normalized,
+    });
+
+    return normalized;
   }
 
   async processFrame(frame, cameraPosition = null) {
@@ -124,6 +274,15 @@ class DetectionService {
   }
 
   async runInference(frame) {
+    if (frame instanceof Blob) {
+      const file =
+        frame instanceof File
+          ? frame
+          : new File([frame], 'frame.jpg', { type: frame.type || 'image/jpeg' });
+      const res = await this.detectImage(file);
+      return res.detections;
+    }
+
     if (this.demoMode) {
       const demoDetections = [];
       const types = ['pothole', 'longitudinal_crack', 'transverse_crack', 'alligator_crack'];

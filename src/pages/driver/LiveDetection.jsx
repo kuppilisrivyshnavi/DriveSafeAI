@@ -3,415 +3,332 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
-  Camera,
   CheckCircle2,
-  Crosshair,
-  Database,
-  FileText,
-  Info,
+  Download,
+  FileVideo,
   Loader2,
   MapPin,
-  Pause,
-  Play,
-  RefreshCw,
+  Radio,
   ShieldCheck,
-  Sparkles,
-  Square,
   Trash2,
-  Upload,
-  Video,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import PageHeader from '../../components/shared/PageHeader';
-import { HazardStatusBadge, HazardTypeBadge, SimulatedBadge } from '../../components/shared/Badges';
+import { HazardTypeBadge, SimulatedBadge } from '../../components/shared/Badges';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useDemoData } from '../../app/providers/DemoDataProvider';
 import { CONFIDENCE_OPTIONS, usePreferences } from '../../app/providers/PreferencesProvider';
 import { demoDetection } from '../../data/demoConfig';
-import { hazardTypes, severityLevels } from '../../data/mockHazards';
+import { severityLevels } from '../../data/mockHazards';
 
-function RoadScene({ detection, showBox }) {
-  return (
-    <div className="road-scene">
-      <svg viewBox="0 0 760 430" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <defs>
-          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#c8d8e8" />
-            <stop offset="100%" stopColor="#e8eef4" />
-          </linearGradient>
-          <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#6c7784" />
-            <stop offset="100%" stopColor="#48525e" />
-          </linearGradient>
-        </defs>
-        <rect width="760" height="430" fill="url(#sky)" />
-        <rect y="150" width="760" height="90" fill="#b8c8d6" opacity="0.7" />
-        {[40, 150, 260, 390, 520, 650].map((x, index) => (
-          <rect
-            key={x}
-            x={x}
-            y={86 + (index % 3) * 16}
-            width={index % 2 ? 74 : 58}
-            height={110 - (index % 3) * 16}
-            rx="3"
-            fill={index % 2 ? '#93a6b8' : '#a7b8c8'}
-          />
-        ))}
-        <rect y="170" width="760" height="260" fill="url(#road)" />
-        <path d="M0 208 L760 208 L760 222 L0 222 Z" fill="#66717e" />
-        <path d="M0 410 L760 410 L760 430 L0 430 Z" fill="#3c454f" />
-        {[190, 264, 338, 412].map((y, index) => (
-          <rect
-            key={y}
-            x={index * 12}
-            y={y}
-            width="760"
-            height={index === 0 ? 4 : 6}
-            fill="#e6ebef"
-            opacity={0.7 - index * 0.08}
-            transform="skewX(-2)"
-          />
-        ))}
-        <path d="M80 430 L300 220" stroke="#d9dfe5" strokeWidth="3" strokeDasharray="34 26" opacity="0.8" />
-        <path d="M680 430 L480 220" stroke="#d9dfe5" strokeWidth="3" strokeDasharray="34 26" opacity="0.8" />
-        <path d="M390 448 C360 405 300 361 250 333 C216 314 205 285 223 268 C241 251 271 259 286 278 C311 310 328 361 358 399 C376 422 388 436 400 444 Z" fill="#262e37" />
-        <path d="M390 448 C365 409 313 371 267 343 C239 326 229 301 243 288 C256 276 280 284 293 302 C315 333 335 375 363 409 C378 428 389 440 400 446 Z" fill="#323b46" />
-        <ellipse cx="327" cy="358" rx="42" ry="19" fill="#1b222a" />
-        <ellipse cx="324" cy="353" rx="31" ry="13" fill="#11171d" />
-        <path d="M150 300 L210 300 L190 318 L136 318 Z" fill="#7b8794" opacity="0.55" />
-      </svg>
+const YOLO_API_URL = String(
+  import.meta.env.VITE_YOLO_API_URL || 'http://127.0.0.1:8000'
+).replace(/\/+$/, '');
 
-      {detection && showBox && (
-        <div
-          className="bbox"
-          data-label={`${hazardTypes.find((type) => type.value === detection.hazard_type)?.label || 'Hazard'} ${Math.round(detection.confidence * 100)}%`}
-          style={{ left: '30%', top: '57%', width: '23%', height: '26%' }}
-        />
-      )}
-    </div>
-  );
+const VIDEO_EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm', '.m4v'];
+const DEFAULT_IMGSZ = 640;
+const DEFAULT_STRIDE = 2;
+
+function isVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('video/')) return true;
+  const lower = (file.name || '').toLowerCase();
+  return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-function sourceName(source) {
-  if (source === 'uploaded_video') return 'Uploaded video';
-  if (source === 'camera') return 'Webcam frame';
-  return 'Recorded demo';
+function toFullUrl(pathOrUrl) {
+  if (!pathOrUrl) return null;
+  return pathOrUrl.startsWith('http') ? pathOrUrl : `${YOLO_API_URL}${pathOrUrl}`;
 }
 
 export default function LiveDetection() {
   const { user } = useAuth();
-  const { hazards, observe } = useDemoData();
+  const { observe } = useDemoData();
   const { preferences, setPreference } = usePreferences();
-  const [mode, setMode] = useState('demo');
-  const [session, setSession] = useState('idle');
-  const [detections, setDetections] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+
+  const [mode, setMode] = useState('stream'); // 'stream' (instant, no download) | 'video' (saved H.264 MP4)
+  const [upload, setUpload] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [streamUrl, setStreamUrl] = useState(null);
+  const [statusText, setStatusText] = useState(
+    'Pick a video file for instant live streaming (no download) or switch to H.264 MP4 export.'
+  );
+  const [videoStats, setVideoStats] = useState(null);
+  const [detection, setDetection] = useState(null);
   const [severity, setSeverity] = useState(demoDetection.severity);
   const [notes, setNotes] = useState('');
-  const [manualType, setManualType] = useState('pothole');
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState(null);
-  const [cameraState, setCameraState] = useState('idle');
-  const [cameraError, setCameraError] = useState('');
-  const [cameras, setCameras] = useState([]);
-  const [cameraId, setCameraId] = useState(preferences.preferredCameraId || '');
-  const [upload, setUpload] = useState(null);
+  const [submittedResult, setSubmittedResult] = useState(null);
+  const [inputKey, setInputKey] = useState(0);
+  const [previewFallbackToOriginal, setPreviewFallbackToOriginal] = useState(false);
 
-  const videoRef = useRef(null);
-  const streamRef = useRef(null);
-  const fileRef = useRef(null);
-  const autoFollowRef = useRef(true);
-  const audioContextRef = useRef(null);
+  const previewUrlRef = useRef(null);
+  const threshold = preferences.confidenceThreshold ?? 0.35;
 
-  const threshold = preferences.confidenceThreshold ?? 0.75;
-  const latest = detections.find((item) => item.id === selectedId) || detections[0] || null;
-  const latestAccepted = latest ? latest.confidence >= threshold : false;
-  const acceptedCount = detections.filter((item) => item.confidence >= threshold).length;
-  const skippedCount = detections.length - acceptedCount;
-  const sessionRunning = session === 'running';
-
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+  const replacePreviewUrl = useCallback((nextUrl) => {
+    if (previewUrlRef.current && previewUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(previewUrlRef.current);
     }
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraState('idle');
+    previewUrlRef.current = nextUrl;
   }, []);
-
-  const primeAudio = useCallback(() => {
-    if (!preferences.soundAlerts) return;
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return;
-      if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
-      if (audioContextRef.current.state === 'suspended') audioContextRef.current.resume();
-    } catch {
-      // Sound is optional; a blocked audio context should not affect detection.
-    }
-  }, [preferences.soundAlerts]);
-
-  const playAlertTone = useCallback(() => {
-    if (!preferences.soundAlerts) return;
-    primeAudio();
-    const context = audioContextRef.current;
-    if (!context) return;
-    try {
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      const now = context.currentTime;
-      oscillator.type = 'sine';
-      oscillator.frequency.setValueAtTime(880, now);
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.06, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
-      oscillator.connect(gain);
-      gain.connect(context.destination);
-      oscillator.start(now);
-      oscillator.stop(now + 0.2);
-    } catch {
-      // Ignore optional alert failures.
-    }
-  }, [preferences.soundAlerts, primeAudio]);
-
-  useEffect(() => {
-    if (mode !== 'webcam') stopCamera();
-  }, [mode, stopCamera]);
-
-  useEffect(() => () => {
-    stopCamera();
-    if (audioContextRef.current?.close) audioContextRef.current.close().catch(() => {});
-  }, [stopCamera]);
 
   useEffect(
     () => () => {
-      if (upload?.url) URL.revokeObjectURL(upload.url);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
     },
-    [upload]
+    []
   );
 
-  const addDetection = useCallback((sourceMode) => {
-    const next = {
-      ...demoDetection,
-      id: `det-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      source: sourceMode === 'upload' ? 'uploaded_video' : sourceMode === 'webcam' ? 'camera' : 'demo',
-      confidence: Number((0.62 + Math.random() * 0.36).toFixed(2)),
-      latitude: demoDetection.latitude + (Math.random() - 0.5) * 0.00004,
-      longitude: demoDetection.longitude + (Math.random() - 0.5) * 0.00004,
-      observed_at: new Date().toISOString(),
-    };
-    setDetections((current) => [next, ...current].slice(0, 8));
-    if (autoFollowRef.current && next.confidence >= threshold) setSelectedId(next.id);
-    if (next.confidence >= threshold) playAlertTone();
-  }, [playAlertTone, threshold]);
+  const startLiveStream = useCallback(
+    async (file) => {
+      setAnalyzing(true);
+      setStreamUrl(null);
+      setVideoStats(null);
+      setDetection(null);
+      setSubmittedResult(null);
+      setStatusText(`Uploading "${file.name}" for zero-download live stream...`);
 
-  useEffect(() => {
-    if (session !== 'running' || mode === 'manual') return undefined;
-    const timer = setInterval(() => addDetection(mode), 3400);
-    return () => clearInterval(timer);
-  }, [session, mode, addDetection]);
-
-  const changeMode = (next) => {
-    if (next === mode) return;
-    if (next !== 'webcam') stopCamera();
-    setMode(next);
-    setSession('idle');
-    setDetections([]);
-    setSelectedId(null);
-    setResult(null);
-    setCameraError('');
-    setNotes('');
-    autoFollowRef.current = true;
-  };
-
-  const startCamera = useCallback(async (deviceId = cameraId) => {
-    setCameraError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera access is not available in this browser. Use the recorded demo or upload a video instead.');
-      setCameraState('error');
-      return false;
-    }
-    setCameraState('requesting');
-    try {
-      const constraints = { video: deviceId ? { deviceId: { exact: deviceId } } : true, audio: false };
-      let stream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia(constraints);
-      } catch (error) {
-        if (!deviceId || error?.name !== 'OverconstrainedError') throw error;
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      }
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      const track = stream.getVideoTracks()[0];
-      const activeId = track?.getSettings?.().deviceId || deviceId;
-      if (activeId) {
-        setCameraId(activeId);
-        setPreference('preferredCameraId', activeId);
-      }
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      setCameras(devices.filter((device) => device.kind === 'videoinput'));
-      setCameraState('ready');
-      return true;
-    } catch (error) {
-      setCameraState('error');
-      setCameraError(
-        error?.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Use the recorded demo or upload a video instead.'
-          : error?.name === 'NotFoundError'
-            ? 'No camera was found. Use the recorded demo or upload a video instead.'
-            : 'The camera could not be started. Use the recorded demo or upload a video instead.'
-      );
-      return false;
-    }
-  }, [cameraId, setPreference]);
+        const formData = new FormData();
+        formData.append('file', file);
 
-  const switchCamera = async (nextId) => {
-    setCameraId(nextId);
-    setPreference('preferredCameraId', nextId);
-    if (mode !== 'webcam') return;
-    stopCamera();
-    await startCamera(nextId);
-  };
+        const uploadRes = await fetch(`${YOLO_API_URL}/api/detect/stream/upload`, {
+          method: 'POST',
+          body: formData,
+        });
 
-  const startSession = async () => {
-    if (mode === 'manual') return;
-    if (mode === 'upload' && !upload) {
-      toast.error('Choose a video file before starting the session.');
-      return;
-    }
-    primeAudio();
-    if (mode === 'webcam' && cameraState !== 'ready') {
-      const ready = await startCamera(cameraId);
-      if (!ready) return;
-    }
-    autoFollowRef.current = true;
-    setResult(null);
-    setDetections([]);
-    setSelectedId(null);
-    setSession('running');
-    addDetection(mode);
-  };
-
-  const stopSession = () => {
-    setSession('idle');
-    if (mode === 'webcam') stopCamera();
-  };
-
-  const handleUpload = (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('video/')) {
-      toast.error('Choose a video file.');
-      return;
-    }
-    if (file.size > 80 * 1024 * 1024) {
-      toast.error('Choose a video smaller than 80 MB.');
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setUpload({ name: file.name, url });
-    setSession('idle');
-    setDetections([]);
-    setSelectedId(null);
-    setResult(null);
-    autoFollowRef.current = true;
-    toast.success('Video loaded in this browser.');
-    event.target.value = '';
-  };
-
-  const removeUpload = () => {
-    setUpload(null);
-    setSession('idle');
-    setDetections([]);
-    setSelectedId(null);
-    setResult(null);
-  };
-
-  const clearQueue = () => {
-    setDetections([]);
-    setSelectedId(null);
-    autoFollowRef.current = true;
-  };
-
-  const handleSubmit = () => {
-    const isManual = mode === 'manual';
-    if (!isManual && !latest) return;
-    if (!isManual && latest.confidence < threshold) {
-      toast.error(`This detection is below the ${Math.round(threshold * 100)}% confidence threshold.`);
-      return;
-    }
-
-    const payload = isManual
-      ? {
-          hazard_type: manualType,
-          severity,
-          source: 'manual',
-          confidence: null,
-          latitude: demoDetection.latitude,
-          longitude: demoDetection.longitude,
-          location_accuracy_m: 24.5,
-          location_label: demoDetection.nearLabel,
-          notes: preferences.includeNotes ? notes.trim() : '',
-          observed_at: new Date().toISOString(),
+        if (!uploadRes.ok) {
+          const errBody = await uploadRes.text();
+          throw new Error(errBody || `HTTP ${uploadRes.status}`);
         }
-      : {
-          ...latest,
-          severity,
-          source: latest.source,
-          notes: preferences.includeNotes ? notes.trim() : '',
-        };
 
+        const { stream_id } = await uploadRes.json();
+        const params = new URLSearchParams({
+          stream_id,
+          conf: String(threshold),
+          imgsz: String(DEFAULT_IMGSZ),
+          vid_stride: String(DEFAULT_STRIDE),
+        });
+        const nextStreamUrl = `${YOLO_API_URL}/api/detect/stream?${params.toString()}`;
+
+        setStreamUrl(nextStreamUrl);
+        setStatusText(
+          `Streaming live annotated frames for "${file.name}" (no video file saved or downloaded).`
+        );
+        toast.success('Live stream started');
+      } catch (error) {
+        const msg = `Live stream failed: ${error.message}`;
+        setStatusText(msg);
+        toast.error(msg);
+      } finally {
+        setAnalyzing(false);
+      }
+    },
+    [threshold]
+  );
+
+  const processVideoWithBackend = useCallback(
+    async (file) => {
+      setAnalyzing(true);
+      setStreamUrl(null);
+      setVideoStats(null);
+      setDetection(null);
+      setSubmittedResult(null);
+      setPreviewFallbackToOriginal(false);
+      setStatusText(
+        `Uploading "${file.name}" to ${YOLO_API_URL}/api/detect/video (imgsz=${DEFAULT_IMGSZ}, stride=${DEFAULT_STRIDE}, conf=${threshold})...`
+      );
+
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('conf', String(threshold));
+        formData.append('imgsz', String(DEFAULT_IMGSZ));
+        formData.append('vid_stride', String(DEFAULT_STRIDE));
+
+        const response = await fetch(`${YOLO_API_URL}/api/detect/video`, {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (!response.ok) {
+          const errBody = await response.text();
+          throw new Error(errBody || `HTTP ${response.status}`);
+        }
+
+        const data = await response.json();
+        const totalFrames = data.processed_frames ?? 0;
+        const hazardFrames =
+          (data.alert_frames ?? 0) + (data.advisory_only_frames ?? 0);
+        const totalBoxes = data.total_detections ?? 0;
+
+        const normalizedStats = {
+          ...data,
+          total_frames: totalFrames,
+          detected_frames: hazardFrames,
+          total_boxes: totalBoxes,
+        };
+        setVideoStats(normalizedStats);
+
+        const chosenPath = data.mp4_url || data.preview_url || data.avi_url;
+        const chosenFilename = chosenPath ? chosenPath.split('/').pop() : 'output.mp4';
+        const fullVideoUrl = toFullUrl(data.mp4_url || data.preview_url);
+        const fullDownloadUrl = chosenFilename
+          ? `${YOLO_API_URL}/api/detect/download/${encodeURIComponent(chosenFilename)}`
+          : fullVideoUrl;
+        const playableInline = Boolean(data.mp4_url) || data.output_codec === 'h264_yuv420p';
+
+        setUpload((prev) =>
+          prev
+            ? {
+                ...prev,
+                outputVideoUrl: fullVideoUrl,
+                playableInline,
+                downloadUrl: fullDownloadUrl,
+                outputFilename: chosenFilename,
+              }
+            : prev
+        );
+
+        if (!playableInline) {
+          setPreviewFallbackToOriginal(true);
+        }
+
+        if (totalBoxes > 0) {
+          const topConf =
+            typeof data.max_confidence === 'number' && data.max_confidence > 0
+              ? data.max_confidence
+              : threshold;
+          setDetection({
+            ...demoDetection,
+            id: `det-${Date.now()}`,
+            source: 'uploaded_video',
+            hazard_type: 'pothole',
+            confidence: Number(topConf.toFixed(2)),
+            observed_at: new Date().toISOString(),
+          });
+        }
+
+        setStatusText(
+          `Done: ${totalFrames} frames, ${hazardFrames} hazard frames, ${totalBoxes} boxes. File: ${chosenFilename}`
+        );
+        toast.success(`Generated ${chosenFilename}`);
+      } catch (error) {
+        const msg = `Upload/detection failed: ${error.message}`;
+        setStatusText(msg);
+        toast.error(msg);
+      } finally {
+        setAnalyzing(false);
+      }
+    },
+    [threshold]
+  );
+
+  const runSelectedMode = useCallback(
+    async (file, targetMode) => {
+      if (targetMode === 'stream') {
+        await startLiveStream(file);
+      } else {
+        await processVideoWithBackend(file);
+      }
+    },
+    [processVideoWithBackend, startLiveStream]
+  );
+
+  const handleFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      setStatusText('No file selected from dialog.');
+      return;
+    }
+
+    if (!isVideoFile(file)) {
+      const msg = `"${file.name}" is not a video file (.mp4, .avi, .mov, .mkv, .webm, .m4v).`;
+      setStatusText(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const previewUrl = URL.createObjectURL(file);
+    replacePreviewUrl(previewUrl);
+    setPreviewFallbackToOriginal(false);
+    setUpload({
+      file,
+      name: file.name,
+      sizeMB: (file.size / (1024 * 1024)).toFixed(1),
+      previewUrl,
+      outputVideoUrl: null,
+      playableInline: false,
+      downloadUrl: null,
+      outputFilename: null,
+    });
+
+    await runSelectedMode(file, mode);
+  };
+
+  const handleModeSwitch = async (nextMode) => {
+    setMode(nextMode);
+    setStreamUrl(null);
+    if (upload?.file && !analyzing) {
+      await runSelectedMode(upload.file, nextMode);
+    }
+  };
+
+  const clearVideo = () => {
+    replacePreviewUrl(null);
+    setUpload(null);
+    setStreamUrl(null);
+    setVideoStats(null);
+    setDetection(null);
+    setSubmittedResult(null);
+    setPreviewFallbackToOriginal(false);
+    setInputKey((k) => k + 1);
+    setStatusText(
+      'Pick a video file for instant live streaming (no download) or switch to H.264 MP4 export.'
+    );
+  };
+
+  const handleSubmitObservation = () => {
+    if (!detection) return;
     setSubmitting(true);
     try {
-      const outcome = observe(payload, { email: user?.email, name: user?.name });
-      setResult(outcome);
-      setSession('idle');
-      const confirmed = outcome.observation.match_result === 'existing_hazard_confirmed';
-      toast.success(
-        confirmed
-          ? `Existing hazard ${outcome.hazard.hazard_id} confirmed.`
-          : `New shared hazard ${outcome.hazard.hazard_id} created.`
+      const outcome = observe(
+        {
+          ...detection,
+          severity,
+          source: 'uploaded_video',
+          notes: notes.trim(),
+        },
+        { email: user?.email, name: user?.name }
       );
-    } catch (error) {
-      toast.error('Could not submit this observation.');
+      setSubmittedResult(outcome);
+      toast.success(`Saved observation for ${outcome.hazard.hazard_id}.`);
+    } catch {
+      toast.error('Could not save observation.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const resetForm = () => {
-    setSession('idle');
-    setDetections([]);
-    setSelectedId(null);
-    setResult(null);
-    setNotes('');
-    setSeverity(demoDetection.severity);
-    setCameraError('');
-    if (mode === 'webcam') stopCamera();
-    autoFollowRef.current = true;
-  };
+  const canPlayOutputInline =
+    !analyzing &&
+    Boolean(upload?.outputVideoUrl) &&
+    upload?.playableInline &&
+    !previewFallbackToOriginal;
 
-  const selectedType = mode === 'manual' ? manualType : latest?.hazard_type;
-  const nearbyMatch = selectedType
-    ? hazards.find(
-        (hazard) =>
-          hazard.hazard_type === selectedType &&
-          ['active', 'pending', 'under_repair'].includes(hazard.status)
-      )
-    : null;
-
-  const sessionLabel = sessionRunning ? 'Session running' : session === 'paused' ? 'Session paused' : 'Session ready';
+  const activeVideoSrc = canPlayOutputInline
+    ? upload.outputVideoUrl
+    : upload?.previewUrl || null;
 
   return (
     <div className="page-stack">
       <PageHeader
-        eyebrow="Live detection - simulated pipeline"
-        title="Observe a road defect"
-        description="Run the simulated detector on a recorded demo, your webcam or a video you choose, then submit the observation to the shared hazard store."
+        eyebrow="Live Detection - DriveSafeAI FastAPI Inference"
+        title="Road Hazard Video Detection"
+        description="Stream annotated frames live with zero download, or export a browser-playable H.264 MP4."
         actions={
           <>
             <Link to="/driver/hazards" className="btn btn-secondary">
@@ -426,576 +343,267 @@ export default function LiveDetection() {
 
       <div className="detection-layout">
         <div className="flex flex-col gap-4">
-          <div className="card overflow-hidden">
+          <div className="card card-pad">
             <div className="card-head">
               <div>
-                <h2 className="card-title">Detection source</h2>
-                <p className="section-note">A simulated detector overlay runs on the selected source.</p>
+                <h2 className="card-title">Video Stream & Export</h2>
+                <p className="section-note">
+                  Backend: {YOLO_API_URL} (
+                  {mode === 'stream' ? '/api/detect/stream' : '/api/detect/video'})
+                </p>
               </div>
-              <SimulatedBadge>Not a live model</SimulatedBadge>
+              <SimulatedBadge>YOLO Backend</SimulatedBadge>
             </div>
 
-            <div className="px-5 pb-5 pt-0 md:px-6">
-              <div className="segmented mb-2 w-full">
-                <button type="button" className={mode === 'demo' ? 'active flex-1' : 'flex-1'} onClick={() => changeMode('demo')}>
-                  <span className="inline-flex items-center gap-1.5"><Play size={12} /> Demo</span>
-                </button>
-                <button type="button" className={mode === 'webcam' ? 'active flex-1' : 'flex-1'} onClick={() => changeMode('webcam')}>
-                  <span className="inline-flex items-center gap-1.5"><Video size={12} /> Webcam</span>
-                </button>
-                <button type="button" className={mode === 'upload' ? 'active flex-1' : 'flex-1'} onClick={() => changeMode('upload')}>
-                  <span className="inline-flex items-center gap-1.5"><Upload size={12} /> Upload</span>
-                </button>
-                <button type="button" className={mode === 'manual' ? 'active flex-1' : 'flex-1'} onClick={() => changeMode('manual')}>
-                  <span className="inline-flex items-center gap-1.5"><FileText size={12} /> Manual</span>
-                </button>
-              </div>
-              <p className="mb-3 text-[10px] leading-relaxed text-muted">
-                Demo uses the bundled road simulation. Upload plays a video file you choose and keeps it in this
-                browser; nothing is uploaded to a server.
-              </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={`btn btn-sm ${mode === 'stream' ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={analyzing}
+                onClick={() => handleModeSwitch('stream')}
+              >
+                <Radio size={14} /> Instant Live Stream (No Download)
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${mode === 'video' ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={analyzing}
+                onClick={() => handleModeSwitch('video')}
+              >
+                <FileVideo size={14} /> Render & Download MP4
+              </button>
+            </div>
 
-              {mode === 'upload' && (
-                <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={handleUpload} />
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => fileRef.current?.click()}>
-                    <Upload size={14} /> {upload ? 'Choose another video' : 'Choose video'}
+            <div className="mt-3 rounded-lg border border-line bg-surface-soft p-3">
+              <label htmlFor="video-file-picker" className="mb-2 block text-[12px] font-semibold text-ink">
+                Select Video File
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  key={inputKey}
+                  id="video-file-picker"
+                  type="file"
+                  accept="video/*,.mp4,.avi,.mov,.mkv,.webm,.m4v"
+                  disabled={analyzing}
+                  onChange={handleFileChange}
+                  className="block text-[12px] text-ink"
+                />
+                {upload && !analyzing && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={clearVideo}>
+                    <Trash2 size={14} /> Clear
                   </button>
-                  {upload ? (
-                    <>
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-muted" title={upload.name}>{upload.name}</span>
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={removeUpload}>
-                        <Trash2 size={14} /> Remove
-                      </button>
-                    </>
-                  ) : (
-                    <span className="text-[11px] text-muted">No file selected. MP4 or WebM recommended.</span>
-                  )}
-                </div>
-              )}
-
-              {mode === 'webcam' && (
-                <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <label htmlFor="camera-device" className="text-[11px] font-medium text-muted">Camera</label>
-                  <select
-                    id="camera-device"
-                    className="select max-w-[260px]"
-                    value={cameraId}
-                    onChange={(event) => switchCamera(event.target.value)}
-                    disabled={cameraState === 'requesting'}
-                  >
-                    {cameras.length === 0 && <option value="">Default camera</option>}
-                    {cameraId && !cameras.some((camera) => camera.deviceId === cameraId) && (
-                      <option value={cameraId}>Saved camera</option>
-                    )}
-                    {cameras.map((camera, index) => (
-                      <option key={camera.deviceId || index} value={camera.deviceId}>
-                        {camera.label || `Camera ${index + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                  {cameraState === 'ready' && <span className="badge badge-ok">Live preview</span>}
-                  {cameraState === 'error' && <span className="badge badge-danger">Unavailable</span>}
-                </div>
-              )}
-
-              <div className="video-stage">
-                {mode === 'manual' ? (
-                  <div className="flex flex-col items-center justify-center px-8 text-center">
-                    <span className="grid h-12 w-12 place-items-center rounded-xl bg-white/10 text-white">
-                      <FileText size={22} />
-                    </span>
-                    <div className="mt-3 text-[14px] font-semibold text-white">Manual report mode</div>
-                    <p className="mt-1 max-w-[360px] text-[11.5px] leading-relaxed text-[#9db2c6]">
-                      No detection is run. Choose a hazard type and submit an approximate location. Manual
-                      reports are created as pending verification.
-                    </p>
-                  </div>
-                ) : mode === 'upload' ? (
-                  upload ? (
-                    <video key={upload.url} src={upload.url} controls muted playsInline />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center px-8 text-center">
-                      <span className="grid h-12 w-12 place-items-center rounded-xl bg-white/10 text-white">
-                        <Upload size={22} />
-                      </span>
-                      <div className="mt-3 text-[14px] font-semibold text-white">Choose a video to begin</div>
-                      <p className="mt-1 max-w-[360px] text-[11.5px] leading-relaxed text-[#9db2c6]">
-                        The file is read locally in this browser. Use footage that was recorded safely, not
-                        while driving.
-                      </p>
-                    </div>
-                  )
-                ) : mode === 'webcam' ? (
-                  <>
-                    <video
-                      ref={videoRef}
-                      muted
-                      playsInline
-                      style={{ display: cameraState === 'ready' ? 'block' : 'none' }}
-                    />
-                    {cameraState !== 'ready' && (
-                      <div className="flex flex-col items-center justify-center px-8 text-center">
-                        <span className="grid h-12 w-12 place-items-center rounded-xl bg-white/10 text-white">
-                          <Camera size={22} />
-                        </span>
-                        <div className="mt-3 text-[14px] font-semibold text-white">
-                          {cameraState === 'requesting' ? 'Requesting camera...' : 'Camera preview'}
-                        </div>
-                        <p className="mt-1 max-w-[360px] text-[11.5px] leading-relaxed text-[#9db2c6]">
-                          {cameraError || 'Allow camera access in your browser. Nothing is recorded or uploaded.'}
-                        </p>
-                        <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={startCamera} disabled={cameraState === 'requesting'}>
-                          {cameraState === 'requesting' ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
-                          Enable camera
-                        </button>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <RoadScene detection={latest} showBox={preferences.showBoundingBox} />
                 )}
+              </div>
+            </div>
 
-                <div className="video-overlay-grid" />
-                <div className="absolute left-3 top-3 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-[#0d1b2a]/80 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        sessionRunning ? 'animate-pulse bg-[#f0b429]' : session === 'paused' ? 'bg-[#f0b429]' : 'bg-[#78d5a8]'
-                      }`}
-                    />
-                    {mode === 'manual'
-                      ? 'Manual input'
-                      : mode === 'upload'
-                        ? upload
-                          ? 'Uploaded video'
-                          : 'Waiting for video'
-                        : mode === 'webcam' && cameraState === 'ready'
-                          ? sessionRunning
-                            ? 'Webcam session'
-                            : 'Webcam preview'
-                          : 'Illustrative road frame'}
+            {analyzing && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-line bg-surface-soft px-3 py-2.5 text-[12px] font-medium text-ink">
+                <Loader2 size={16} className="animate-spin" />
+                <span>{statusText}</span>
+              </div>
+            )}
+
+            {!analyzing && (
+              <div className="mt-3 rounded-lg border border-line bg-surface-soft px-3 py-2.5 text-[12px] text-ink">
+                {statusText}
+              </div>
+            )}
+
+            {videoStats && !analyzing && videoStats.total_boxes === 0 && (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[12px] text-ink">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-400" />
+                <span>
+                  0 potholes detected at <strong>{Math.round(threshold * 100)}%</strong> confidence.
+                  Lower the confidence threshold to <strong>22%–35%</strong> and re-run.
+                </span>
+              </div>
+            )}
+
+            {mode === 'video' && upload?.downloadUrl && !analyzing && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <a
+                  href={upload.downloadUrl}
+                  download={upload.outputFilename || 'preview.mp4'}
+                  className="btn btn-primary"
+                >
+                  <Download size={16} /> Download {upload.outputFilename || 'output.mp4'}
+                </a>
+                {!canPlayOutputInline && (
+                  <span className="text-[11px] text-muted">
+                    Showing original video inline; use the download button above for the saved file.
                   </span>
-                  {latest && (
-                    <span className="rounded-md bg-[#f0b429] px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-[#241c05]">
-                      Simulated detection
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[10.5px] leading-relaxed text-muted">
-                  Overlay is illustrative. No YOLO model or backend inference is connected in this prototype.
-                </p>
-                {mode !== 'manual' && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {session === 'idle' && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={startSession}
-                        disabled={mode === 'upload' && !upload}
-                        title={mode === 'upload' && !upload ? 'Choose a video first' : undefined}
-                      >
-                        <Play size={14} /> Start session
-                      </button>
-                    )}
-                    {sessionRunning && (
-                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSession('paused')}>
-                        <Pause size={14} /> Pause
-                      </button>
-                    )}
-                    {session === 'paused' && (
-                      <button type="button" className="btn btn-primary btn-sm" onClick={() => { primeAudio(); setSession('running'); }}>
-                        <Play size={14} /> Resume
-                      </button>
-                    )}
-                    {session !== 'idle' && (
-                      <button type="button" className="btn btn-danger-ghost btn-sm" onClick={stopSession}>
-                        <Square size={13} /> Stop
-                      </button>
-                    )}
-                  </div>
                 )}
               </div>
+            )}
 
-              {mode !== 'manual' && (
-                <div className="mt-2 flex items-center gap-2 text-[10.5px] text-muted">
-                  <span className={`h-1.5 w-1.5 rounded-full ${sessionRunning ? 'bg-warn' : session === 'paused' ? 'bg-warn' : 'bg-ok'}`} />
-                  <span>{sessionLabel}</span>
-                  <span className="text-faint">/</span>
-                  <span>{detections.length} detected in queue</span>
-                  <span className="text-faint">/</span>
-                  <span>{mode === 'webcam' && cameraState !== 'ready' ? 'Camera not enabled' : 'Simulated 3.4 s interval'}</span>
+            {upload && (
+              <div className="mt-2 flex items-center gap-2 text-[11px] text-muted">
+                <FileVideo size={14} />
+                <span className="truncate font-medium text-ink">{upload.name}</span>
+                <span>({upload.sizeMB} MB)</span>
+              </div>
+            )}
+
+            {videoStats && (
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <div className="rounded-lg border border-line bg-surface-soft p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-muted">Total Frames</div>
+                  <div className="mt-0.5 text-[15px] font-semibold text-ink">
+                    {videoStats.total_frames}
+                  </div>
                 </div>
-              )}
+                <div className="rounded-lg border border-line bg-surface-soft p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-muted">Hazard Frames</div>
+                  <div className="mt-0.5 text-[15px] font-semibold text-ink">
+                    {videoStats.detected_frames}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-line bg-surface-soft p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-muted">Boxes Detected</div>
+                  <div className="mt-0.5 text-[15px] font-semibold text-ink">
+                    {videoStats.total_boxes}
+                  </div>
+                </div>
+              </div>
+            )}
 
-              {detections.length > 0 && (
-                <div className="mt-4 border-t border-line pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      Detection queue
-                    </div>
-                    <button type="button" className="link-button text-[10.5px]" onClick={clearQueue}>
-                      Clear queue
-                    </button>
+            <div className="video-stage mt-4">
+              {mode === 'stream' && streamUrl ? (
+                <img
+                  src={streamUrl}
+                  alt="Live annotated hazard stream"
+                  className="h-full w-full object-contain"
+                />
+              ) : activeVideoSrc ? (
+                <video
+                  key={activeVideoSrc}
+                  src={activeVideoSrc}
+                  controls
+                  autoPlay={canPlayOutputInline}
+                  muted
+                  playsInline
+                  onError={() => {
+                    if (upload?.outputVideoUrl && !previewFallbackToOriginal) {
+                      setPreviewFallbackToOriginal(true);
+                    }
+                  }}
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center px-8 text-center">
+                  <span className="grid h-12 w-12 place-items-center rounded-xl bg-white/10 text-white">
+                    <FileVideo size={22} />
+                  </span>
+                  <div className="mt-3 text-[14px] font-semibold text-white">
+                    Waiting for video file
                   </div>
-                  <div className="mt-2 max-h-[190px] space-y-1.5 overflow-y-auto pr-1">
-                    {detections.map((item, index) => {
-                      const active = latest?.id === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={`flex w-full flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                            active ? 'border-brand bg-brand-soft/50' : 'border-line bg-surface hover:bg-surface-soft'
-                          }`}
-                          onClick={() => {
-                            autoFollowRef.current = false;
-                            setSelectedId(item.id);
-                          }}
-                        >
-                          <span className="mono text-[10px] text-muted">{String(detections.length - index).padStart(2, '0')}</span>
-                          <HazardTypeBadge type={item.hazard_type} />
-                          <span className="text-[10.5px] font-semibold text-ink">{Math.round(item.confidence * 100)}%</span>
-                          <span className={`badge ${item.confidence >= threshold ? 'badge-ok' : 'badge-neutral'}`}>
-                            {item.confidence >= threshold ? 'Accepted' : 'Skipped'}
-                          </span>
-                          <span className="text-[10px] text-muted">{sourceName(item.source)}</span>
-                          <span className="ml-auto text-[10px] tabular text-faint">
-                            {new Date(item.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                          </span>
-                          {active && <span className="badge badge-info">Selected</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-2 text-[10px] leading-relaxed text-faint">
-                    Select a queued detection to review it. Submitting uses the selected detection location and
-                    type. Multiple detections within 60 m of the same type attach to one hazard.
+                  <p className="mt-1 max-w-[360px] text-[11.5px] leading-relaxed text-[#9db2c6]">
+                    Select a video file above to start live streaming or render an H.264 MP4.
                   </p>
                 </div>
               )}
             </div>
           </div>
 
-          {result && (
+          {submittedResult && (
             <div className="card card-pad">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <span className="grid h-10 w-10 flex-shrink-0 place-items-center rounded-lg bg-ok-soft text-ok">
-                    <CheckCircle2 size={19} />
-                  </span>
-                  <div>
-                    <h2 className="text-[15px] font-semibold text-ink">
-                      {result.observation.match_result === 'existing_hazard_confirmed'
-                        ? 'Existing hazard confirmed'
-                        : 'New shared hazard created'}
-                    </h2>
-                    <p className="mt-1 text-[12px] leading-relaxed text-secondary">
-                      {result.observation.match_result === 'existing_hazard_confirmed'
-                        ? 'The observation was matched to a nearby hazard of the same type. The observation count increased; the hazard count did not.'
-                        : 'No matching hazard was found within 60 m, so a new shared hazard record was created.'}
-                    </p>
-                  </div>
-                </div>
-                <HazardStatusBadge status={result.hazard.status} />
+              <div className="flex items-center gap-2 text-ok">
+                <CheckCircle2 size={18} />
+                <h3 className="text-[14px] font-semibold text-ink">
+                  Observation recorded: {submittedResult.hazard.hazard_id}
+                </h3>
               </div>
-
-              <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                <div className="rounded-lg border border-line bg-surface-soft p-3">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Hazard</div>
-                  <div className="mt-1 mono text-ink">{result.hazard.hazard_id}</div>
-                  <div className="mt-1 text-[11px] text-muted">{result.hazard.observation_count} observation(s)</div>
-                </div>
-                <div className="rounded-lg border border-line bg-surface-soft p-3">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Observation</div>
-                  <div className="mt-1 mono text-ink">{result.observation.observation_id}</div>
-                  <div className="mt-1 text-[11px] text-muted">
-                    {result.observation.match_result === 'new_hazard' ? 'Created hazard' : 'Confirmation only'}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-line bg-surface-soft p-3">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Type</div>
-                  <div className="mt-1"><HazardTypeBadge type={result.hazard.hazard_type} /></div>
-                  <div className="mt-1 text-[11px] text-muted">Severity: {result.hazard.severity}</div>
-                </div>
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Link to={`/driver/hazards?hazard=${result.hazard.hazard_id}`} className="btn btn-primary btn-sm">
-                  View on hazard map <ArrowRight size={14} />
-                </Link>
-                <Link to="/driver/route-planner" className="btn btn-secondary btn-sm">
-                  Check route warnings
-                </Link>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={resetForm}>
-                  <RefreshCw size={14} /> New observation
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="rounded-xl border border-brand/25 bg-brand-soft/60 p-4">
-            <div className="flex items-start gap-3">
-              <Info size={16} className="mt-0.5 flex-shrink-0 text-brand" />
-              <div>
-                <div className="text-[12.5px] font-semibold text-ink">Why submit multiple observations?</div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-secondary">
-                  Submit the same demo detection again to see an observation being attached to the existing
-                  hazard within 60 m. The hazard count stays the same while its observation count increases.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="route-panel">
-          <div className="card card-pad">
-            <div className="flex items-center gap-2">
-              <Sparkles size={15} className="text-brand" />
-              <h2 className="card-title">Session telemetry</h2>
-              <span className={`badge ml-auto ${sessionRunning ? 'badge-info' : session === 'paused' ? 'badge-pending' : 'badge-neutral'}`}>
-                {sessionRunning ? 'Running' : session === 'paused' ? 'Paused' : 'Idle'}
-              </span>
-            </div>
-            <div className="mt-3 space-y-2 text-[11.5px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Pipeline</span>
-                <span className="font-medium text-ink">Simulated detector</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Backend</span>
-                <span className="font-medium text-ink">Not connected</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Queue</span>
-                <span className="tabular text-ink">
-                  {acceptedCount} accepted / {skippedCount} skipped
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Threshold</span>
-                <select
-                  className="select max-w-[160px] px-2 py-1 text-[10.5px]"
-                  aria-label="Minimum detection confidence"
-                  value={threshold}
-                  onChange={(event) => setPreference('confidenceThreshold', Number(event.target.value))}
-                >
-                  {CONFIDENCE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Sound alerts</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={preferences.soundAlerts}
-                  aria-label="Sound alert for accepted detections"
-                  className="switch"
-                  onClick={() => setPreference('soundAlerts', !preferences.soundAlerts)}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">Last detection</span>
-                <span className="text-right text-ink">
-                  {latest ? new Date(latest.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'None yet'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">GPS accuracy</span>
-                <span className="text-ink">Approx. {demoDetection.location_accuracy_m} m</span>
-              </div>
-            </div>
-            <div className="mt-3 flex items-start gap-2 rounded-lg bg-surface-soft p-2.5 text-[10px] leading-relaxed text-muted">
-              <AlertTriangle size={12} className="mt-0.5 flex-shrink-0 text-warn" />
-              Session detection is a browser-side simulation. Confidence, bounding box and frame timing are
-              illustrative and must not be treated as model output.
-            </div>
-          </div>
-
-          <div className="card card-pad">
-            <div className="flex items-center justify-between">
-              <h2 className="card-title">Observation details</h2>
-              {mode === 'manual' ? <span className="badge badge-pending">Manual</span> : <SimulatedBadge />}
-            </div>
-
-            {mode === 'manual' ? (
-              <div className="mt-4 flex flex-col gap-4">
-                <div className="field">
-                  <label htmlFor="manual-type">Hazard type</label>
-                  <select id="manual-type" className="select" value={manualType} onChange={(event) => setManualType(event.target.value)}>
-                    {hazardTypes.map((type) => (
-                      <option key={type.value} value={type.value}>{type.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="manual-severity">Severity</label>
-                  <select id="manual-severity" className="select" value={severity} onChange={(event) => setSeverity(event.target.value)}>
-                    {severityLevels.map((level) => (
-                      <option key={level.value} value={level.value}>{level.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            ) : latest ? (
-              <div className="mt-4">
-                <div className="rounded-lg border border-line p-3">
-                  <div className="flex items-center justify-between">
-                    <HazardTypeBadge type={latest.hazard_type} />
-                    <span className={`text-[11px] font-semibold tabular ${latestAccepted ? 'text-ok' : 'text-warn'}`}>
-                      {Math.round(latest.confidence * 100)}% confidence
-                    </span>
-                  </div>
-                  {!latestAccepted && (
-                    <div className="mt-3 rounded-lg bg-warn-soft p-2.5 text-[10.5px] leading-relaxed text-warn-ink">
-                      Below the {Math.round(threshold * 100)}% threshold. This detection is kept for review but cannot
-                      be submitted. Lower the threshold or select an accepted detection.
-                    </div>
-                  )}
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-                    <div>
-                      <div className="text-[9.5px] uppercase tracking-wide text-muted">Class</div>
-                      <div className="mt-0.5 font-medium text-ink">{latest.hazard_type}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9.5px] uppercase tracking-wide text-muted">Bounding box</div>
-                      <div className="mt-0.5 font-medium text-ink">
-                        {preferences.showBoundingBox ? 'x 0.31 / y 0.57' : 'Hidden in Settings'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[9.5px] uppercase tracking-wide text-muted">Source</div>
-                      <div className="mt-0.5 font-medium text-ink">{sourceName(latest.source)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9.5px] uppercase tracking-wide text-muted">Frame time</div>
-                      <div className="mt-0.5 font-medium text-ink">0.04 s (demo)</div>
-                    </div>
-                    <div className="col-span-2">
-                      <div className="text-[9.5px] uppercase tracking-wide text-muted">Observed</div>
-                      <div className="mt-0.5 font-medium text-ink">
-                        {new Date(latest.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="field mt-4">
-                  <label htmlFor="detection-severity">Assessed severity</label>
-                  <select id="detection-severity" className="select" value={severity} onChange={(event) => setSeverity(event.target.value)}>
-                    {severityLevels.map((level) => (
-                      <option key={level.value} value={level.value}>{level.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-4 rounded-lg border border-dashed border-line-strong bg-surface-soft p-4 text-center">
-                <Sparkles size={18} className="mx-auto text-muted" />
-                <div className="mt-2 text-[12px] font-medium text-soft">
-                  {mode === 'manual'
-                    ? 'Choose a hazard type.'
-                    : mode === 'upload' && !upload
-                      ? 'Choose a video to begin.'
-                      : sessionRunning
-                        ? 'Waiting for the next simulated detection.'
-                        : 'Start a session to populate the queue.'}
-                </div>
-              </div>
-            )}
-
-            <div className="field mt-4">
-              <label htmlFor="detection-notes">Observation notes (optional)</label>
-              <textarea
-                id="detection-notes"
-                className="textarea"
-                rows={2}
-                placeholder="e.g. Left lane, near the median"
-                value={notes}
-                onChange={(event) => setNotes(event.target.value)}
-                disabled={!preferences.includeNotes}
-              />
-              {!preferences.includeNotes && (
-                <p className="mt-1 text-[10px] leading-relaxed text-warn">
-                  Notes are excluded from shared records in Settings. The note is disabled but kept locally
-                  until you re-enable sharing.
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="btn btn-primary mt-4 w-full"
-              onClick={handleSubmit}
-              disabled={submitting || (mode !== 'manual' && (!latest || !latestAccepted))}
-              title={mode !== 'manual' && latest && !latestAccepted ? 'Selected detection is below the confidence threshold' : undefined}
-            >
-              {submitting ? <Loader2 size={16} className="animate-spin" /> : <Database size={16} />}
-              {submitting ? 'Submitting...' : mode === 'manual' ? 'Submit manual report' : 'Submit selected observation'}
-            </button>
-            <p className="mt-2 text-center text-[10px] text-faint">
-              This writes to the local shared demo store.
-            </p>
-          </div>
-
-          <div className="card card-pad">
-            <div className="flex items-center gap-2">
-              <Crosshair size={15} className="text-brand" />
-              <h2 className="card-title">Device location</h2>
-              <span className="badge badge-simulated ml-auto">Simulated</span>
-            </div>
-            <div className="mt-3 space-y-2 text-[11.5px]">
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Latitude</span>
-                <span className="mono text-ink">{demoDetection.latitude.toFixed(5)}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Longitude</span>
-                <span className="mono text-ink">{demoDetection.longitude.toFixed(5)}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Accuracy</span>
-                <span className="text-ink">Approx. {demoDetection.location_accuracy_m} m</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Area</span>
-                <span className="text-ink">{demoDetection.nearLabel}</span>
-              </div>
-            </div>
-            <div className="mt-3 flex items-start gap-2 rounded-lg bg-warn-soft p-2.5 text-[10px] leading-relaxed text-warn-ink">
-              <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
-              Location is the approximate device position, not the exact hazard centre. The bounding box is
-              not used to calculate GPS coordinates.
-            </div>
-            {nearbyMatch && (
-              <div className="mt-3 rounded-lg border border-line bg-surface-soft p-2.5 text-[10.5px] leading-relaxed text-muted">
-                <span className="font-semibold text-soft">Potential nearby match:</span>{' '}
-                {nearbyMatch.hazard_id} / {nearbyMatch.location_label}
-              </div>
-            )}
-          </div>
-
-          {preferences.safetyReminders && (
-            <div className="card card-pad">
-              <div className="flex items-center gap-2">
-                <ShieldCheck size={15} className="text-muted" />
-                <h2 className="card-title">Safety note</h2>
-              </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                Do not operate a camera or phone while driving. Use recorded footage or have a passenger run the
-                prototype. This page does not replace driver attention.
+              <p className="mt-1 text-[12px] text-secondary">
+                Observation ID:{' '}
+                <span className="mono">{submittedResult.observation.observation_id}</span>
               </p>
             </div>
           )}
+        </div>
+
+        <div className="flex flex-col gap-4">
+          <div className="card card-pad">
+            <div className="card-head">
+              <div>
+                <h2 className="card-title">Model Settings & Save</h2>
+                <p className="section-note">Confidence threshold used for YOLO inference.</p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-[12px]">
+              <div className="field">
+                <label htmlFor="conf-threshold">Confidence Threshold</label>
+                <select
+                  id="conf-threshold"
+                  className="select"
+                  value={threshold}
+                  onChange={(e) => setPreference('confidenceThreshold', Number(e.target.value))}
+                >
+                  {CONFIDENCE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="severity-level">Severity</label>
+                <select
+                  id="severity-level"
+                  className="select"
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value)}
+                >
+                  {severityLevels.map((lvl) => (
+                    <option key={lvl.value} value={lvl.value}>
+                      {lvl.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="notes-input">Notes (optional)</label>
+                <input
+                  id="notes-input"
+                  type="text"
+                  className="input"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Road stretch or observation note"
+                />
+              </div>
+            </div>
+
+            {detection && (
+              <div className="mt-3 rounded-lg border border-line bg-surface-soft p-3 text-[12px]">
+                <div className="flex items-center justify-between">
+                  <HazardTypeBadge type={detection.hazard_type} />
+                  <span className="mono font-semibold">
+                    {Math.round(detection.confidence * 100)}%
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end border-t border-line pt-3">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!detection || submitting}
+                onClick={handleSubmitObservation}
+              >
+                {submitting ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <ShieldCheck size={15} />
+                )}
+                Save Observation
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   );
 }
-
-
